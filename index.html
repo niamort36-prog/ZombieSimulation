@@ -151,6 +151,11 @@
         <input type="range" id="s-zsight" min="5" max="150" step="5" value="45"></label>
       <label class="fld"><span>Portée d'ouïe <b id="v-zhear">90</b> m</span>
         <input type="range" id="s-zhear" min="10" max="400" step="10" value="90"></label>
+      <label class="fld"><span>Instinct de horde <b id="v-zinst">100</b> %</span>
+        <input type="range" id="s-zinst" min="0" max="200" step="10" value="100"></label>
+      <p class="hint">L'instinct attire les zombies vers les vivants au-delà de la vue
+        et de l'ouïe. Un gros rassemblement porte beaucoup plus loin qu'un isolé, et
+        un zombie qui jeûne depuis longtemps perçoit de plus en plus loin.</p>
 
       <div class="row">
         <button id="btn-wave" class="btn danger full">🧟 Lancer une vague</button>
@@ -172,6 +177,8 @@
         <button class="tool" data-tool="heli"    title="Zone d'atterrissage hélicoptère (1)">🚁<span>Évac</span></button>
         <button class="tool" data-tool="strike"  title="Frappe aérienne (2)">💥<span>Frappe</span></button>
         <button class="tool" data-tool="drop"    title="Parachutage d'armes et munitions (3)">📦<span>Largage</span></button>
+        <button class="tool" data-tool="napalm"  title="Frappe au napalm : nappe de feu qui interdit la zone (9)">🔥<span>Napalm</span></button>
+        <button class="tool" data-tool="mines"   title="Champ de mines : les vivants le contournent, les zombies non (0)">💣<span>Mines</span></button>
         <button class="tool" data-tool="patrol"  title="Assigner une zone de patrouille (glisser) (4)">🎯<span>Patrouille</span></button>
         <button class="tool" data-tool="spawnz"  title="Placer des zombies (5)">🧟<span>Placer Z</span></button>
         <button class="tool" data-tool="none"    title="Curseur (Échap)">🖱️<span>Aucun</span></button>
@@ -235,6 +242,7 @@
       <label class="chk"><input type="checkbox" id="opt-squads" checked> Liens d'escouade et d'escorte</label>
       <label class="chk"><input type="checkbox" id="opt-names" checked> Barres de vie / munitions</label>
       <label class="chk"><input type="checkbox" id="opt-blood" checked> Traces au sol</label>
+      <label class="chk"><input type="checkbox" id="opt-lure"> Champ d'attirance des zombies</label>
       <label class="fld"><span>Taille des sprites <b id="v-sprite">1.0</b>×</span>
         <input type="range" id="s-sprite" min="0.5" max="3" step="0.1" value="1"></label>
       <label class="fld"><span>Endurance des survivants <b id="v-stam">1.0</b>×</span>

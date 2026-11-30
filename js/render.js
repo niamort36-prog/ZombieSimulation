@@ -5,7 +5,7 @@
    Web Mercator).
    ═══════════════════════════════════════════════════════ */
 
-import { KIND, ST, T, UNIT, WEAPON, BLOCK_MOVE } from './config.js';
+import { KIND, ST, T, UNIT, WEAPON, BLOCK_MOVE, THREAT, FORT } from './config.js';
 import { buildSprites, spriteFor, spriteForVehicle } from './sprites.js';
 
 /* Un humain mesure moins d'un mètre de large : à l'échelle métrique exacte il
@@ -27,7 +27,7 @@ export class Renderer {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.W = 0; this.H = 0;
     this.S = buildSprites();
-    this.opts = { terrain: false, los: false, paths: false, bars: true, blood: true, spriteScale: 1 };
+    this.opts = { terrain: false, los: false, paths: false, bars: true, blood: true, lure: false, spriteScale: 1 };
     this.terrainCache = null;
     this.terrainVersion = -1;
     this.resize();
@@ -96,10 +96,12 @@ export class Renderer {
 
     this.drawZoneMask();
     if (this.opts.terrain) this.drawTerrain();
+    if (this.opts.lure) this.drawLure();
     if (this.opts.blood) this.drawBlood(vp);
     this.drawBase();
     this.drawCorpses(vp);
     this.drawBlockades();
+    this.drawMinefields();
     this.drawCrates(vp);
     this.drawStrikes();
     if (this.opts.paths) this.drawPaths(vp);
@@ -107,6 +109,7 @@ export class Renderer {
     this.drawVehicles(vp);
     this.drawEntities(vp, vis);
     if (this.opts.squads) this.drawSquads();
+    this.drawFires();
     this.drawHelis();
     this.drawEffects();
   }
@@ -461,6 +464,26 @@ export class Renderer {
     ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
     ctx.fillText('BASE', x, y + 14);
     ctx.restore();
+
+    /* Enceinte : chantier en cours, puis parapet, barbelés et pièces. */
+    const f = b.fort;
+    if (!f) return;
+    ctx.save();
+    if (!f.built) {
+      if (f.progress > 0.5) {
+        ctx.strokeStyle = 'rgba(255,180,84,0.8)'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(1, r), -1.57, -1.57 + 6.283 * Math.min(1, f.progress / 45));
+        ctx.stroke();
+      }
+    } else {
+      const usure = f.maxHp ? Math.max(0, f.hp / f.maxHp) : 1;
+      drawWire(ctx, x, y, Math.max(1, r * 1.12), this.k, true);
+      drawSandbagRing(ctx, x, y, Math.max(1, r), usure, this.k);
+      for (const mg of f.mgs) drawGunPost(ctx, this.px(mg.x), this.py(mg.y), mg, this.k);
+      if (usure < 0.999) drawFortBar(ctx, x, y - r - 9, Math.max(14, r * 0.5), usure);
+    }
+    ctx.restore();
   }
 
   drawBlockades() {
@@ -477,21 +500,106 @@ export class Renderer {
         ctx.strokeStyle = 'rgba(255,180,84,0.25)';
         ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(255,180,84,0.18)';
+        /* parapet de sacs de sable : chaque sac dessiné, l'usure les noircit */
+        const usure = bl.maxHp ? Math.max(0, bl.hp / bl.maxHp) : 1;
+        ctx.fillStyle = 'rgba(166,138,92,0.22)';
         ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,180,84,0.9)'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.stroke();
-        /* chevrons de chantier */
-        ctx.lineWidth = 3; ctx.strokeStyle = '#ffb454';
-        for (let i = -1; i <= 1; i++) {
-          ctx.beginPath();
-          ctx.moveTo(x - r * 0.7, y + i * r * 0.45);
-          ctx.lineTo(x + r * 0.7, y + i * r * 0.45);
-          ctx.stroke();
-        }
+        drawWire(ctx, x, y, r * 1.55, k);
+        drawSandbags(ctx, x, y, r, usure, k);
+        if (bl.mg) drawGunPost(ctx, x, y, bl.mg, k);
+        if (usure < 0.999) drawFortBar(ctx, x, y - r - 7, r, usure);
       }
       ctx.restore();
     }
+  }
+
+  /** Calque de diagnostic : le champ d'attirance que remontent les zombies. */
+  drawLure() {
+    const sim = this.sim;
+    if (!sim.lure || !sim._lureMax) return;
+    const ctx = this.ctx, cell = THREAT.cell;
+    ctx.save();
+    for (let cy = 0; cy < sim.th; cy++) {
+      for (let cx = 0; cx < sim.tw; cx++) {
+        const v = sim.lure[cy * sim.tw + cx] / sim._lureMax;
+        if (v < 0.02) continue;
+        const x = this.px(cx * cell), y = this.py(cy * cell);
+        const w = cell * this.k;
+        /* échelle perceptuelle : la racine rend les franges lointaines lisibles */
+        const a = Math.sqrt(v) * 0.5;
+        ctx.fillStyle = `rgba(${Math.round(120 + 135 * v)},${Math.round(70 * (1 - v))},190,${a})`;
+        ctx.fillRect(x, y - w, w + 1, w + 1);
+      }
+    }
+    ctx.restore();
+  }
+
+  drawMinefields() {
+    const ctx = this.ctx, k = this.k;
+    for (const mf of this.sim.minefields) {
+      const x = this.px(mf.x), y = this.py(mf.y), r = Math.max(5, mf.r * k);
+      ctx.save();
+      /* hachures en diagonale : la convention du terrain interdit */
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.clip();
+      ctx.strokeStyle = mf.armT > 0 ? 'rgba(255,180,84,0.30)' : 'rgba(255,91,91,0.26)';
+      ctx.lineWidth = 1.5;
+      for (let o = -r * 2; o < r * 2; o += Math.max(5, 9 * k * 0.5)) {
+        ctx.beginPath(); ctx.moveTo(x + o, y - r); ctx.lineTo(x + o + r * 2, y + r); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = mf.armT > 0 ? 'rgba(255,180,84,0.8)' : 'rgba(255,91,91,0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.stroke();
+      ctx.setLineDash([]);
+      if (k > 0.22) {
+        ctx.fillStyle = mf.armT > 0 ? '#ffb454' : '#ff8b8b';
+        ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
+        ctx.fillText(mf.armT > 0 ? `armement ${mf.armT.toFixed(0)}s` : `MINES ${mf.charges}`, x, y + 3);
+      }
+      ctx.restore();
+    }
+  }
+
+  drawFires() {
+    const ctx = this.ctx, k = this.k, t = performance.now() / 1000;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const f of this.sim.fires) {
+      const x = this.px(f.x), y = this.py(f.y), r = Math.max(4, f.r * k);
+      /* la nappe faiblit sur la fin : l'intensité suit le temps restant */
+      const vie = Math.min(1, f.t / (f.total * 0.35));
+      const vacille = 0.78 + 0.22 * Math.sin(t * 7 + f.x);
+      const a = vie * vacille;
+      const g = ctx.createRadialGradient(x, y, r * 0.1, x, y, r);
+      g.addColorStop(0,    `rgba(255,236,150,${0.52 * a})`);
+      g.addColorStop(0.35, `rgba(255,150,46,${0.42 * a})`);
+      g.addColorStop(0.72, `rgba(214,62,20,${0.24 * a})`);
+      g.addColorStop(1,    'rgba(120,24,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+      /* quelques langues de feu */
+      if (k > 0.25) {
+        for (let i = 0; i < 7; i++) {
+          const ang = (i / 7) * 6.283 + t * 0.8 + f.y;
+          const d = r * (0.15 + 0.6 * ((i * 7919 % 97) / 97));
+          const fx = x + Math.cos(ang) * d, fy = y + Math.sin(ang) * d;
+          const h = Math.max(2, 4 * k) * (0.6 + 0.6 * Math.sin(t * 9 + i));
+          ctx.fillStyle = `rgba(255,${180 + ((i * 31) % 60)},70,${0.35 * a})`;
+          ctx.beginPath(); ctx.ellipse(fx, fy, h * 0.6, h, 0, 0, 6.283); ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+    /* fumée, en mode normal */
+    ctx.save();
+    for (const f of this.sim.fires) {
+      const x = this.px(f.x), y = this.py(f.y), r = Math.max(4, f.r * k);
+      ctx.fillStyle = `rgba(30,24,22,${0.1 * Math.min(1, f.t / f.total + 0.3)})`;
+      ctx.beginPath(); ctx.arc(x, y - r * 0.15, r * 1.1, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
   }
 
   drawVehicles(vp) {
@@ -669,4 +777,116 @@ export class Renderer {
       }
     }
   }
+}
+
+/* ── Ouvrages de campagne ─────────────────────────────
+   Dessinés en primitives plutôt qu'en sprites : un parapet suit un cercle
+   de rayon variable, ce qu'un bitmap ne sait pas faire proprement. */
+
+/** Chapelet de sacs de sable sur un disque (barrage). */
+function drawSandbags(ctx, x, y, r, usure, k) {
+  const n = Math.max(8, Math.round(r * 0.9));
+  const sw = Math.max(2, 2.6 * k * 1.4), sh = Math.max(1.5, 1.8 * k * 1.4);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * 6.283;
+    const rr = r * (0.78 + 0.16 * ((i % 3) / 2));
+    const sx = x + Math.cos(a) * rr, sy = y + Math.sin(a) * rr;
+    /* un parapet entamé perd des sacs et noircit */
+    if (usure < 0.9 && (i * 7919 % 100) / 100 > usure) continue;
+    ctx.save();
+    ctx.translate(sx, sy); ctx.rotate(a + 1.57);
+    ctx.fillStyle = usure > 0.6 ? '#a68a5c' : usure > 0.3 ? '#8a7149' : '#6b5838';
+    ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 0.6;
+    ctx.strokeRect(-sw / 2, -sh / 2, sw, sh);
+    ctx.restore();
+  }
+}
+
+/** Même parapet, mais en anneau mince (enceinte de la base). */
+function drawSandbagRing(ctx, x, y, r, usure, k) {
+  const n = Math.max(16, Math.round(r * 0.55));
+  const sw = Math.max(2, 2.4 * k * 1.4), sh = Math.max(1.5, 1.7 * k * 1.4);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * 6.283;
+    if (usure < 0.92 && (i * 6151 % 100) / 100 > usure) continue;
+    const sx = x + Math.cos(a) * r, sy = y + Math.sin(a) * r;
+    ctx.save();
+    ctx.translate(sx, sy); ctx.rotate(a + 1.57);
+    ctx.fillStyle = usure > 0.6 ? '#a68a5c' : usure > 0.3 ? '#8a7149' : '#6b5838';
+    ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+    ctx.restore();
+  }
+}
+
+/** Nappe de barbelés : un zigzag refermé, avec ses piquets. */
+function drawWire(ctx, x, y, r, k, ring = false) {
+  const n = Math.max(14, Math.round(r * 0.5));
+  ctx.save();
+  ctx.strokeStyle = 'rgba(190,198,208,0.62)';
+  ctx.lineWidth = Math.max(0.7, 0.9 * k);
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * 6.283;
+    const rr = r * (i % 2 ? 1 : 0.9);
+    const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  /* piquets */
+  if (k > 0.3) {
+    ctx.fillStyle = 'rgba(120,128,138,0.8)';
+    for (let i = 0; i < n; i += 3) {
+      const a = (i / n) * 6.283;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(a) * r * 0.95, y + Math.sin(a) * r * 0.95, Math.max(0.7, 0.9 * k), 0, 6.283);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/** Pièce automatique sur affût, avec sa dotation restante. */
+function drawGunPost(ctx, x, y, mg, k) {
+  const s = Math.max(4, 3.4 * k);
+  ctx.save();
+  /* trépied */
+  ctx.strokeStyle = '#3d4450'; ctx.lineWidth = Math.max(1, 0.9 * k);
+  for (const a of [2.1, 4.2, 0]) {
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * s * 0.9, y + Math.sin(a) * s * 0.9); ctx.stroke();
+  }
+  /* bâti et canon, orientés vers la dernière cible */
+  ctx.fillStyle = mg.ammo > 0 ? '#2f3540' : '#4a3030';
+  ctx.fillRect(x - s * 0.45, y - s * 0.35, s * 0.9, s * 0.7);
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(mg.dir || 0);
+  ctx.fillStyle = mg.ammo > 0 ? '#596270' : '#6b4a4a';
+  ctx.fillRect(s * 0.4, -s * 0.12, s * 1.1, s * 0.24);
+  ctx.restore();
+  /* un liseré vert quand la pièce est servie */
+  if (mg.manned) {
+    ctx.strokeStyle = 'rgba(126,231,135,0.85)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x, y, s * 0.78, 0, 6.283); ctx.stroke();
+  }
+  /* dotation : barre courte sous la pièce */
+  if (k > 0.3) {
+    const w = s * 1.6, p = Math.max(0, Math.min(1, mg.ammo / FORT.mgAmmo));
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(x - w / 2, y + s * 0.7, w, 1.8);
+    ctx.fillStyle = p > 0.5 ? '#7ee787' : p > 0.2 ? '#ffb454' : '#ff5b5b';
+    ctx.fillRect(x - w / 2, y + s * 0.7, w * p, 1.8);
+  }
+  ctx.restore();
+}
+
+/** Jauge d'intégrité d'un ouvrage. */
+function drawFortBar(ctx, x, y, halfW, p) {
+  const w = Math.max(12, halfW * 1.4);
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(x - w / 2, y, w, 2.6);
+  ctx.fillStyle = p > 0.5 ? '#a68a5c' : p > 0.25 ? '#ffb454' : '#ff5b5b';
+  ctx.fillRect(x - w / 2, y, w * p, 2.6);
+  ctx.restore();
 }

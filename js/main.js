@@ -245,6 +245,8 @@ function setTool(t) {
   else if (t === 'base') toast('Clique pour installer la base : les civils y seront conduits, les soldats y refont le plein.');
   else if (t === 'block') toast('Clique sur une route : une escouade ira monter le barrage.');
   else if (t === 'sweep') toast('Clique sur un secteur à nettoyer.');
+  else if (t === 'napalm') toast("Clique pour embraser un secteur — la nappe brûle tout ce qui s'y trouve.");
+  else if (t === 'mines') toast('Clique pour miner un secteur : les militaires le contourneront, les zombies non.');
 }
 
 map.on('click', ev => {
@@ -288,6 +290,19 @@ map.on('click', ev => {
     case 'drop': {
       sim.callDrop(w.x, w.y);
       toast('Largage en cours — la caisse touchera le sol dans 6 s.');
+      opsStatus();
+      break;
+    }
+    case 'napalm': {
+      const n = sim.callNapalm(w.x, w.y);
+      toast(`Napalm : impact dans ${n.t.toFixed(0)} s, nappe de ${n.r} m pendant ~25 s.`, 'warn');
+      opsStatus();
+      break;
+    }
+    case 'mines': {
+      const mf = sim.layMinefield(w.x, w.y);
+      if (mf) toast(`Champ de mines posé — ${mf.charges} charges, armement dans ${mf.armT} s.`, 'warn');
+      else toast('Terrain impropre au minage.', 'warn');
       opsStatus();
       break;
     }
@@ -363,6 +378,7 @@ bindSlider('#s-infect', '#v-infect', 'infectChance');
 bindSlider('#s-turn', '#v-turn', 'turnDelay');
 bindSlider('#s-zsight', '#v-zsight', 'zSight');
 bindSlider('#s-zhear', '#v-zhear', 'zHear');
+bindSlider('#s-zinst', '#v-zinst', 'zInstinct');
 bindSlider('#s-cars', '#v-cars', 'civCars');
 bindSlider('#s-trucks', '#v-trucks', 'milTrucks');
 bindSlider('#s-hcap', '#v-hcap', 'heliCap');
@@ -389,6 +405,7 @@ $('#s-stam').addEventListener('input', e => {
 const checks = [
   ['#opt-show-terrain', 'terrain'], ['#opt-los', 'los'],
   ['#opt-paths', 'paths'], ['#opt-names', 'bars'], ['#opt-blood', 'blood'],
+  ['#opt-lure', 'lure'],
   ['#opt-squads', 'squads'],
 ];
 for (const [sel, key] of checks) {
@@ -600,6 +617,8 @@ window.addEventListener('keydown', e => {
   else if (e.key === '6') setTool('base');
   else if (e.key === '7') setTool('block');
   else if (e.key === '8') setTool('sweep');
+  else if (e.key === '9') setTool('napalm');
+  else if (e.key === '0') setTool('mines');
   else if (e.key === 'f' || e.key === 'F') fitZone();
   else if (e.key === 'Escape') { setTool('none'); if (drawing) setDrawMode(false); }
 });

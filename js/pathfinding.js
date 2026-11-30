@@ -6,7 +6,7 @@
      (hélico, largages) : un seul calcul sert à N agents
    ═══════════════════════════════════════════════════════ */
 
-import { CFG, T, BLOCK_MOVE, BLOCK_DRIVE, BLOCKADE, GROUND } from './config.js';
+import { CFG, T, BLOCK_MOVE, BLOCK_DRIVE, BLOCK_ZOMBIE, BLOCKADE, GROUND } from './config.js';
 
 const SQ2 = Math.SQRT2;
 /* Coût minimal d'une cellule (une route). */
@@ -111,7 +111,14 @@ export class PathFinder {
     if (f & BLOCK_MOVE) return Infinity;
     g.ensureDifficulty();
     const c = g.diff[i] / 64;
-    return this.profile === 'zombie' ? 1 + (c - 1) * GROUND.zombiePathShare : c;
+    if (this.profile === 'zombie') {
+      /* Un parapet de sacs de sable l'arrête net ; en revanche il traverse
+         un champ de mines sans se poser de question. */
+      if (f & BLOCK_ZOMBIE) return Infinity;
+      return 1 + (c - 1) * GROUND.zombiePathShare;
+    }
+    /* Les vivants savent où les mines sont posées et font le tour. */
+    return (f & T.MINED) ? c + GROUND.minedPathCost : c;
   }
 
   /** Cellule praticable pour ce mode de déplacement. */
@@ -241,6 +248,7 @@ export class PathFinder {
   clearLine(x0, y0, x1, y1) {
     const g = this.g, c = g.cell;
     const road = this.mode === 'road';
+    const zomb = this.profile === 'zombie';
     const dx = x1 - x0, dy = y1 - y0;
     const len = Math.hypot(dx, dy);
     const steps = Math.ceil(len / (c * 0.7));
@@ -248,7 +256,8 @@ export class PathFinder {
     const ux = dx / steps, uy = dy / steps;
     let x = x0, y = y0;
     for (let i = 0; i <= steps; i++) {
-      if (road ? !g.driveable(x, y) : !g.walkable(x, y)) return false;
+      const ok = road ? g.driveable(x, y) : (zomb ? g.walkableZ(x, y) : g.walkable(x, y));
+      if (!ok) return false;
       x += ux; y += uy;
     }
     return true;

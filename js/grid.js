@@ -4,7 +4,7 @@
    fournit les tests de collision, de vision et de voisinage.
    ═══════════════════════════════════════════════════════ */
 
-import { CFG, T, BLOCK_MOVE, BLOCK_SIGHT, BLOCK_DRIVE, GROUND } from './config.js';
+import { CFG, T, BLOCK_MOVE, BLOCK_SIGHT, BLOCK_DRIVE, BLOCK_ZOMBIE, GROUND } from './config.js';
 import { clamp } from './geo.js';
 
 const NDX = [1, -1, 0, 0, 1, 1, -1, -1];
@@ -38,6 +38,59 @@ export class Grid {
 
   /** Déplacement possible en (x,y) monde ? */
   walkable(x, y) { return (this.flagAt(x, y) & BLOCK_MOVE) === 0; }
+
+  /** Idem pour un zombie : un parapet de sacs de sable l'arrête net. */
+  walkableZ(x, y) { return (this.flagAt(x, y) & (BLOCK_MOVE | BLOCK_ZOMBIE)) === 0; }
+
+  /**
+   * Proportion de terrain dégagé autour de (x,y) : 1 = esplanade nue,
+   * 0 = tissu bâti serré ou sous-bois. Un stade, une pelouse ou un champ
+   * ressortent en tête, ce qui en fait les meilleurs emplacements de base.
+   * @returns {{open:number, flat:number}} dégagement et platitude (0→1)
+   */
+  openness(x, y, r) {
+    const c = this.cell, step = Math.max(1, Math.round(3 / c));
+    let total = 0, libre = 0, pente = 0;
+    const cx0 = clamp(Math.floor((x - r) / c), 0, this.w - 1);
+    const cx1 = clamp(Math.ceil((x + r) / c), 0, this.w - 1);
+    const cy0 = clamp(Math.floor((y - r) / c), 0, this.h - 1);
+    const cy1 = clamp(Math.ceil((y + r) / c), 0, this.h - 1);
+    const r2 = r * r;
+    for (let cy = cy0; cy <= cy1; cy += step) {
+      const py = (cy + 0.5) * c, row = cy * this.w;
+      for (let cx = cx0; cx <= cx1; cx += step) {
+        const px = (cx + 0.5) * c;
+        if ((px - x) ** 2 + (py - y) ** 2 > r2) continue;
+        total++;
+        const f = this.flags[row + cx];
+        if (f & (BLOCK_MOVE | T.FOREST)) continue;
+        libre++;
+        pente += this.slope ? this.slope[row + cx] : 0;
+      }
+    }
+    if (!total) return { open: 0, flat: 0 };
+    return {
+      open: libre / total,
+      flat: libre ? clamp(1 - (pente / libre) / 40, 0, 1) : 0,
+    };
+  }
+
+  /** Y a-t-il un ouvrage franchissable seulement par les vivants ici ? */
+  sandbagAt(x, y) { return (this.flagAt(x, y) & T.SANDBAG) !== 0; }
+
+  /**
+   * Un parapet est-il au contact, dans n'importe quelle direction ?
+   * Sert à distinguer un zombie qui bute sur un ouvrage d'un zombie
+   * simplement coincé contre un mur de maison.
+   */
+  sandbagNear(x, y, r = 3) {
+    if (this.sandbagAt(x, y)) return true;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * 6.283;
+      if (this.sandbagAt(x + Math.cos(a) * r, y + Math.sin(a) * r)) return true;
+    }
+    return false;
+  }
   cellWalkable(cx, cy) {
     if (!this.inBounds(cx, cy)) return false;
     return (this.flags[cy * this.w + cx] & BLOCK_MOVE) === 0;
@@ -60,7 +113,9 @@ export class Grid {
     for (let i = 0; i < this.n; i++) {
       const f = fl[i];
       let c;
-      if (f & T.BLOCKADE)   c = GROUND.blockade;
+      if (f & T.SANDBAG)     c = GROUND.sandbag;
+      else if (f & T.WIRE)   c = GROUND.wire;
+      else if (f & T.BLOCKADE) c = GROUND.blockade;
       else if (f & T.RUBBLE) c = GROUND.rubble;
       else if (f & T.ROAD)   c = GROUND.road;   // la voirie prime sur la nature du sol
       else if (f & T.MARSH)  c = GROUND.marsh;
@@ -210,6 +265,39 @@ export class Grid {
       }
     }
     return null;
+  }
+
+  /**
+   * Pose ou retire un drapeau sur une couronne (r0 → r1).
+   * `require` restreint aux cellules portant déjà ce masque (0 = partout),
+   * et l'on ne peint jamais sur du bâti ou de l'eau.
+   * @returns {number} nombre de cellules touchées
+   */
+  paintRing(x, y, r0, r1, flag, { require = 0, clear = false } = {}) {
+    const c = this.cell, r1s = r1 * r1, r0s = r0 * r0;
+    const cx0 = clamp(Math.floor((x - r1) / c), 0, this.w - 1);
+    const cx1 = clamp(Math.ceil((x + r1) / c), 0, this.w - 1);
+    const cy0 = clamp(Math.floor((y - r1) / c), 0, this.h - 1);
+    const cy1 = clamp(Math.ceil((y + r1) / c), 0, this.h - 1);
+    let n = 0;
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const py = (cy + 0.5) * c, row = cy * this.w;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const px = (cx + 0.5) * c;
+        const d2 = (px - x) ** 2 + (py - y) ** 2;
+        if (d2 > r1s || d2 < r0s) continue;
+        const i = row + cx;
+        if (clear) {
+          if (this.flags[i] & flag) { this.flags[i] &= ~flag; n++; }
+          continue;
+        }
+        if (this.flags[i] & BLOCK_MOVE) continue;
+        if (require && !(this.flags[i] & require)) continue;
+        this.flags[i] |= flag; n++;
+      }
+    }
+    if (n) this.version++;
+    return n;
   }
 
   /** Pose un barrage en travers de la route autour de (x,y). */

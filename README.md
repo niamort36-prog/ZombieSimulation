@@ -56,6 +56,7 @@ Puis dans le dépôt : **Settings → Pages → Source : Deploy from a branch �
 | `F` | Recadrer la vue sur la zone de jeu |
 | `1` … `5` | Évac · Frappe · Largage · Patrouille · Placer zombies |
 | `6` `7` `8` | Base · Barrage routier · Ratissage |
+| `9` `0` | Napalm · Champ de mines |
 | `Échap` | Désélectionner l'outil |
 
 ---
@@ -233,9 +234,44 @@ escortes. Le compteur 🟢 du bandeau indique les civils à l'abri.
 ### Barrages routiers
 
 Un barrage se **construit** : l'escouade désignée s'y rend, met une vingtaine de
-secondes à l'établir (plus vite à plusieurs), puis le tient. Une fois monté, il
-coupe la route à tout véhicule et ralentit fortement les zombies, qui doivent
-l'escalader.
+secondes à l'établir (plus vite à plusieurs), puis le tient.
+
+Une fois monté, ce n'est plus un simple ralentissement mais un **ouvrage de
+campagne** en trois couches :
+
+- **Sacs de sable** en travers de la chaussée. Le parapet est *infranchissable
+  aux zombies* : ils ne l'escaladent pas, ils doivent l'abattre. Les
+  défenseurs, eux, enjambent leur propre parapet — sans quoi une position
+  fortifiée couperait aussi la retraite des civils et scinderait la carte.
+- **Barbelés** sur sept mètres autour du parapet. On y passe au ralenti et ça
+  déchire : le fil retient les zombies sous le feu, il ne les tue pas à lui
+  seul.
+- **Pièce automatique** sur affût (1 200 cartouches, 210 m de portée). Elle
+  tire d'elle-même dès qu'un combattant vivant la couvre à moins de 26 m, et sa
+  dotation se décompte coup par coup. Un barrage isolé n'a pas de magasin :
+  ce qu'il a est tout ce qu'il aura.
+
+Le parapet encaisse les coups et finit par céder : la jauge au-dessus du
+barrage montre son intégrité, et les sacs noircissent puis disparaissent à
+mesure. Quand il tombe, le terrain redevient franchissable.
+
+### Base fortifiée
+
+Dès que des militaires stationnent dans la base, ils la **ceinturent** :
+parapet continu, nappe de barbelés à l'extérieur, et deux pièces automatiques
+dos à dos sur le pourtour. L'enceinte compte 2 600 points ; celles-là se
+regarnissent lentement (3 coups/s, contre 10 tirés), donc un tir soutenu
+épuise quand même la dotation.
+
+Une horde finit par percer. La garnison **remonte alors l'enceinte**, et le
+siège devient une course entre ce que les zombies arrachent et ce que les
+soldats rebâtissent — jusqu'à ce que le nombre l'emporte et que la base soit
+submergée.
+
+L'emplacement compte : le commandant **cherche du dégagement** (stade, pelouse,
+champ, terrain de sport) plutôt qu'un carrefour encaissé. Du dégagement, c'est
+du champ de tir pour les pièces et de la place pour asseoir l'enceinte, et cela
+pèse plus lourd dans son choix que la proximité des civils.
 
 ### Véhicules
 
@@ -268,6 +304,47 @@ S'il est **armé, il tire par la fenêtre** sur ce qui passe à moins de 34 m. L
 ligne de vue part de la façade, pas du centre du bâtiment — sinon le bâtiment
 bloquerait ses propres tirs.
 
+### Instinct de horde
+
+Un zombie ne se contente pas de voir (45 m) et d'entendre (90 m) : il **sent**
+la présence des vivants. Un champ de potentiel les recense, et le zombie le
+remonte par gradient quand il n'a ni proie en vue ni bruit à suivre.
+
+Deux choses commandent sa portée de perception.
+
+**Le nombre.** Le signal reçu est la somme des présences, atténuée en
+`1/(1+(d/λ)²)` avec λ = 115 m. Un rassemblement porte donc beaucoup plus loin
+qu'un isolé — c'est ce qui fait qu'une foule attire les hordes.
+
+**Le jeûne.** Repu, le zombie exige un signal soixante fois plus fort : il ne
+réagit qu'à son voisinage immédiat. Plus il reste longtemps sans trouver
+personne, plus son exigence baisse, jusqu'à percevoir un attroupement à
+l'autre bout de la zone. Mordre remet le compteur à zéro.
+
+Portées de détection mesurées, en mètres :
+
+| Survivants groupés | Repu | 30 s de jeûne | 60 s | Affamé (95 s) |
+|---|---|---|---|---|
+| 1 | — | — | — | 199 |
+| 5 | — | 53 | 213 | 501 |
+| 20 | 66 | 226 | 470 | 1 022 |
+| 50 | 176 | 384 | 756 | 1 622 |
+| 150 | 345 | 685 | 1 320 | 2 815 |
+
+Un isolé n'est donc flairé que par un zombie affamé, et seulement à 200 m,
+tandis qu'une foule de 150 personnes se fait sentir à 345 m même d'un zombie
+qui vient de manger.
+
+Le curseur **Instinct de horde** règle le tout (0 = ils ne comptent plus que
+sur leurs yeux et leurs oreilles), et la case *Champ d'attirance des zombies*
+affiche le champ en calque.
+
+L'effet sur une partie n'est pas celui qu'on attend : instinct coupé, les
+zombies se dispersent et cueillent les isolés — 574 zombies et 494 civils
+survivants après 200 s à Colmar. Instinct à 100, ils s'agglomèrent en hordes
+qui se présentent devant les lignes militaires et s'y font faucher : 282
+zombies, 694 civils. Les regrouper, c'est aussi les rendre prévisibles.
+
 ### Infection
 
 Chaque morsure est une **chance de contamination** (curseur, 70 % par défaut),
@@ -287,6 +364,8 @@ dynamique : à 70 % l'épidémie s'emballe, à 20 % les militaires tiennent.
 | 🚁 **Évac** | Un hélicoptère arrive du bord le plus proche, se pose, embarque **un civil à la fois** (durée réglable), repart une fois plein ou le délai d'attente écoulé. Les civils s'y rendent par un *flow-field* partagé — un seul calcul pour toute la population. |
 | 💥 **Frappe** | Compte à rebours puis explosion : dégâts dégressifs, bâtiments réduits en décombres (la carte devient franchissable à cet endroit), énorme signature sonore. |
 | 📦 **Largage** | Caisse parachutée : armes pour les civils désarmés, munitions pour les militaires. 8 utilisations. |
+| 🔥 **Napalm** | Nappe de feu de 55 m, composée de plusieurs foyers qui se recouvrent et brûlent une vingtaine de secondes. Tout ce qui s'y trouve prend 95 dégâts/s. Le feu compte comme une menace : civils et escouades le contournent, et il interdit la zone bien après l'impact. |
+| 💣 **Mines** | Champ de 34 m, 26 charges, armement en 8 s. **Les vivants le contournent** — il porte un coût de pathfinding dissuasif pour eux et aucun pour les zombies, qui le traversent sans se poser de question. Chaque détonation consomme une charge ; le champ disparaît épuisé. |
 | 🎯 **Patrouille** | Rectangle tracé à la souris : les 24 unités les plus proches y patrouillent. |
 | 🧟 **Placer Z** | Lâcher un groupe de zombies au clic, pour tester une situation. |
 
@@ -325,6 +404,13 @@ davantage de pas par image.
 priorisée, au plus 28 A\* par tick. En attendant son chemin, une entité avance
 « au flair » dans la direction dégagée la plus proche de son objectif — personne
 ne reste jamais figé à attendre un calcul.
+
+Deux modules s'ajoutent au cœur :
+
+| Fichier | Rôle |
+|---|---|
+| `js/defenses.js` | Ouvrages de campagne (sacs, barbelés, pièces automatiques), champs de mines, nappes de napalm. |
+| `js/horde.js` | Champ d'attirance des vivants et instinct des zombies. |
 
 ### Ordres de grandeur mesurés
 

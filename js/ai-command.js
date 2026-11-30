@@ -132,8 +132,10 @@ Types d'ordres disponibles :
 - "base"        : établir la base (une seule fois). x, y
 - "evac"        : hélicoptère d'évacuation. x, y
 - "frappe"      : frappe aérienne. x, y — REFUSÉE s'il y a des amis ou des civils dans le rayon
+- "napalm"      : nappe de feu qui interdit la zone ~25 s. x, y — même refus que "frappe", rayon plus large
+- "mines"       : champ de mines. x, y — les vivants le contournent, les zombies non
 - "largage"     : munitions parachutées. x, y
-- "barrage"     : barrage routier. x, y (doit tomber sur une route)
+- "barrage"     : barrage routier fortifié (sacs, barbelés, pièce automatique). x, y (doit tomber sur une route)
 - "escorte"     : escouade regroupe et met les civils à l'abri. escouade, x, y (destination)
 - "ratissage"   : escouade nettoie un secteur. escouade, x, y
 - "patrouille"  : escouade patrouille une zone. escouade, x, y, rayon
@@ -144,6 +146,7 @@ Règles :
 - Les coordonnées sont en mètres, dans les limites de "zone".
 - Ne dépense que les moyens listés dans "moyens_disponibles".
 - Priorité absolue : sauver des civils. Les frappes servent à dégager un axe, jamais près d'amis.
+- Le napalm est réservé aux grosses hordes ; les mines à la couverture d'un flanc ou d'un axe qu'on ne tient pas.
 - Au plus 4 ordres par tour. Si rien d'utile, renvoie une liste vide.
 - Chaque ordre porte une "raison" de quelques mots.`;
 

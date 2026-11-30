@@ -61,11 +61,21 @@ export const T = {
   FIELD:    1 << 8,   // champs, prés, vignes, parcs
   ROUGH:    1 << 9,   // caillasse, sable, éboulis, lande
   MARSH:    1 << 10,  // zone humide : très pénible
+  /* Ouvrages militaires */
+  SANDBAG:  1 << 11,  // sacs de sable : infranchissable aux zombies
+  WIRE:     1 << 12,  // barbelés : franchissables au ralenti, ça déchire
+  MINED:    1 << 13,  // champ de mines : les vivants l'évitent, les zombies non
 };
 export const BLOCK_MOVE = T.BUILDING | T.WATER | T.WALL | T.FENCE;
 export const BLOCK_SIGHT = T.BUILDING | T.WALL;
-/* Un véhicule ne roule que sur la voirie, et un barrage l'arrête net. */
-export const BLOCK_DRIVE = BLOCK_MOVE | T.BLOCKADE | T.RUBBLE;
+/**
+ * Les sacs de sable arrêtent physiquement les zombies, mais les défenseurs
+ * franchissent leur propre parapet — sans quoi une position fortifiée
+ * couperait aussi la retraite des civils et scinderait la carte en deux.
+ */
+export const BLOCK_ZOMBIE = T.SANDBAG;
+/* Un véhicule ne roule que sur la voirie ; tout ouvrage l'arrête net. */
+export const BLOCK_DRIVE = BLOCK_MOVE | T.BLOCKADE | T.SANDBAG | T.WIRE | T.RUBBLE;
 
 /* ── Fiches d'unités ─────────────────────────────────── */
 export const KIND = { CIV: 0, POL: 1, MIL: 2, ZOM: 3 };
@@ -105,6 +115,9 @@ export const WEAPON = {
   rifle:  { name:'Fusil',    dmg:38, rpm:600, mag:30,  reserve:270, range:140, reload:2.9, spread:0.032, noise:'rifle',  auto:true,  hs:0.16 },
   shotgun:{ name:'Fusil à pompe', dmg:70, rpm:70, mag:6, reserve:54, range:28, reload:4.2, spread:0.13, noise:'rifle', auto:false, hs:0.22 },
   lmg:    { name:'Mitrailleuse', dmg:36, rpm:800, mag:100, reserve:500, range:160, reload:6.5, spread:0.06, noise:'rifle', auto:true, hs:0.10 },
+  /* Pièce automatique sur affût : elle puise dans la dotation de l'ouvrage,
+     pas dans le chargeur du servant. */
+  hmg:    { name:'Pièce automatique', dmg:52, rpm:600, mag:9999, reserve:0, range:210, reload:0, spread:0.03, noise:'rifle', auto:true, hs:0.14 },
 };
 
 /* ── Véhicules ───────────────────────────────────────
@@ -141,6 +154,80 @@ export const BLOCKADE = {
   halfWidth: 11,       // demi-largeur du barrage en travers de la route
   climbCost: 3.5,      // surcoût de franchissement à pied
 };
+
+/* ── Ouvrages de campagne ────────────────────────────
+   Sacs de sable, barbelés et pièce automatique. Un ouvrage se construit,
+   s'use sous les coups et finit par céder. */
+export const FORT = {
+  sandbagHp: 900,       // résistance du parapet d'un barrage
+  baseHp: 2600,         // …et de l'enceinte de la base
+  wireBand: 7,          // largeur de la nappe de barbelés au-delà du parapet
+  /* Dégâts par seconde à un zombie empêtré. À régler bas : la nappe fait
+     7 m et se traverse en ~9 s, si bien que 26 dps tuait absolument tout et
+     rendait le parapet décoratif. Le barbelé doit retenir sous le feu, pas
+     tuer à lui seul. */
+  wireDps: 7,
+  clawDps: 34,          // ce qu'un zombie arrache au parapet, par seconde
+  mgAmmo: 1200,         // dotation d'une pièce automatique
+  /* Réalimentation d'une pièce à la base, en coups par seconde. Doit rester
+     NETTEMENT sous la cadence de tir (10 coups/s) : sinon la dotation ne
+     descend jamais et le décompte de munitions ne veut plus rien dire. */
+  mgRebuild: 3,
+  postRange: 26,        // un combattant à cette distance sert la pièce
+  baseBuildTime: 45,    // secondes-homme pour ceinturer la base
+  baseRing: 4,          // épaisseur du parapet autour de la base
+};
+
+/* ── Instinct de horde ───────────────────────────────
+   Attirance des zombies vers les vivants, en plus de la vue et de l'ouïe.
+   Le champ est calculé sur la maille de la carte de menace. */
+export const HORDE = {
+  refresh: 1.5,         // secondes entre deux recalculs du champ
+  lambda: 115,          // distance de demi-extinction du signal, en mètres
+  hotCells: 140,        // foyers peuplés retenus dans la somme
+  indoorWeight: 0.45,   // un abri atténue l'odeur sans la masquer
+  patience: 95,         // secondes de jeûne pour atteindre l'instinct maximal
+  /* Rayons d'échantillonnage du gradient : repu on suit la pente de proche
+     en proche, affamé on sonde loin pour accrocher un gros foyer par-dessus
+     un creux du champ. Ce n'est PAS la portée de détection — celle-ci est
+     fixée par le seuil ci-dessous. */
+  nearSense: 70,
+  farSense: 620,
+  /* Exigence de signal à ventre plein, en multiples du seuil de jeûne. Le
+     champ étant global, sans ce facteur un zombie repu flairerait une foule
+     à l'autre bout de la carte : c'est lui, et non le rayon, qui traduit
+     « un long moment sans trouver de survivant ». */
+  satiety: 60,
+  margin: 1.05,         // gain minimal exigé pour changer de cap
+  /* Seuil ABSOLU de perception, exprimé en « équivalents-personnes » reçus.
+     Il doit rester absolu : un seuil relatif au foyer le plus fort donnerait
+     la même portée de détection à un isolé qu'à une foule, et le nombre
+     n'attirerait plus. Avec λ=115 m, 0,25 se traduit par ~200 m pour une
+     personne seule et ~1,8 km pour soixante. */
+  floor: 0.25,
+  recommit: 4.5,        // secondes avant de réévaluer son cap
+  speed: 0.74,          // allure en marche d'approche (× vitesse de base)
+  relayStep: 42,        // longueur du relais visé quand il faut un vrai chemin
+};
+
+/* Champ de mines : posé par les militaires, évité par les vivants. */
+export const MINEFIELD = {
+  radius: 34,
+  charges: 26,          // nombre d'explosions avant épuisement
+  blast: 13,            // rayon d'une détonation
+  damage: 260,
+  armTime: 8,           // secondes avant armement
+  triggerChance: 0.55,  // probabilité qu'un pas déclenche une mine
+};
+
+/* Frappe au napalm : nappe de feu persistante. */
+export const NAPALM = {
+  radius: 55,
+  delay: 9,
+  burnTime: 26,         // durée de la nappe
+  dps: 95,              // dégâts par seconde dans le feu
+  spread: 4,            // nombre de foyers composant la nappe
+};
 export const FORTIFY = {
   rate: 0.055,         // niveau gagné par seconde et par occupant actif
   max: 3,
@@ -165,6 +252,11 @@ export const GROUND = {
   marsh: 2.4,        // zone humide
   rubble: 2.0,       // décombres après une frappe
   blockade: 3.5,     // franchissement d'un barrage
+  sandbag: 4.0,      // on enjambe son propre parapet
+  wire: 3.2,         // barbelés : on s'y reprend à deux fois
+  /* Un champ de mines n'est pas pénible, il est mortel : le coût est là pour
+     que les vivants le contournent au pathfinding. Les zombies l'ignorent. */
+  minedPathCost: 40,
   /* Pente : chaque point de pourcentage ajoute ce coût (10 % ≈ +25 %). */
   slopePerPercent: 0.025,
   maxSlope: 45,      // au-delà, on plafonne
@@ -205,8 +297,12 @@ export const COMMANDER = {
     heli:   { max: 2, reload: 200 },
     strike: { max: 3, reload: 260 },
     drop:   { max: 4, reload: 140 },
+    napalm: { max: 2, reload: 420 },
+    mines:  { max: 3, reload: 200 },
   },
   /* Seuils de doctrine */
+  baseMinOpen: 0.55,         // dégagement minimal exigé pour asseoir la base
+  napalmMinZombies: 26,      // le napalm, c'est pour les hordes
   strikeMinZombies: 14,      // densité minimale pour justifier une frappe
   strikeSafeRadius: 70,      // aucun ami ni civil à moins de ça
   evacMinCivilians: 12,      // groupe justifiant un hélicoptère

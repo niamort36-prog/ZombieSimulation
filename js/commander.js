@@ -7,7 +7,7 @@
    S'il meurt, plus personne ne donne d'ordres.
    ═══════════════════════════════════════════════════════ */
 
-import { COMMANDER, KIND, ST, ORDER, THREAT, SQUAD, WEAPON } from './config.js';
+import { COMMANDER, KIND, ST, ORDER, THREAT, SQUAD, WEAPON, BASE, T, NAPALM } from './config.js';
 import { makeEntity, giveWeapon } from './entities.js';
 import { dist, dist2, clamp, rand } from './geo.js';
 
@@ -18,11 +18,10 @@ export function initCommand(sim) {
     officer: null,
     think: 0,
     log: [],
-    assets: {
-      heli:   { ready: COMMANDER.assets.heli.max,   cd: 0 },
-      strike: { ready: COMMANDER.assets.strike.max, cd: 0 },
-      drop:   { ready: COMMANDER.assets.drop.max,   cd: 0 },
-    },
+    /* Dotation dérivée de la configuration : ajouter un moyen dans
+       COMMANDER.assets suffit, sans retoucher cette liste. */
+    assets: Object.fromEntries(Object.entries(COMMANDER.assets)
+      .map(([k, spec]) => [k, { ready: spec.max, cd: 0 }])),
     ai: { enabled: false, busy: false, lastError: null, calls: 0, nextT: 0 },
   };
 }
@@ -115,9 +114,17 @@ function doctrine(sim) {
   if (C.assets.strike.ready > 0) {
     const t = strikeTarget(sim);
     if (t) {
-      sim.callStrike(t.x, t.y);
-      spend(C, 'strike');
-      logCommand(sim, `Frappe demandée sur ${fmt(t)} — ${t.zombies} hostiles, aucun ami à proximité.`);
+      /* Au-delà d'un certain attroupement, le napalm est plus rentable :
+         il interdit la zone pendant une demi-minute au lieu d'un seul souffle. */
+      if (t.zombies >= COMMANDER.napalmMinZombies && C.assets.napalm.ready > 0) {
+        sim.callNapalm(t.x, t.y);
+        spend(C, 'napalm');
+        logCommand(sim, `Napalm sur ${fmt(t)} — ${t.zombies} zombies, zone interdite.`, 'alert');
+      } else {
+        sim.callStrike(t.x, t.y);
+        spend(C, 'strike');
+        logCommand(sim, `Frappe demandée sur ${fmt(t)} — ${t.zombies} hostiles, aucun ami à proximité.`);
+      }
       return;
     }
   }
@@ -179,7 +186,7 @@ const fmt = p => `${Math.round(p.x)}/${Math.round(p.y)}`;
 /** Emplacement de base : calme, sur la voirie principale, près des civils. */
 function baseSite(sim, cmd) {
   let best = null, bestScore = -Infinity;
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 220; i++) {
     const a = rand(0, Math.PI * 2), r = rand(30, 450);
     const x = clamp(cmd.x + Math.cos(a) * r, 10, sim.frame.width - 10);
     const y = clamp(cmd.y + Math.sin(a) * r, 10, sim.frame.height - 10);
@@ -189,7 +196,14 @@ function baseSite(sim, cmd) {
     const road = sim.grid.nearestRoad(x, y, 25) ? 1 : 0;
     let civ = 0;
     sim.queryBuildings(x, y, 220, (b) => { civ += b.occupants.length; });
-    const score = civ * 0.08 + road * 3 - threat * 2 - dist(cmd.x, cmd.y, x, y) / 200;
+    /* On cherche une esplanade : stade, pelouse, champ, terrain de sport.
+       Du dégagement, c'est du champ de tir et de la place pour poser
+       l'enceinte — ça pèse plus lourd que la proximité des civils. */
+    const { open, flat } = sim.grid.openness(x, y, BASE.radius + 25);
+    if (open < COMMANDER.baseMinOpen) continue;
+    const pelouse = (sim.grid.flagAt(x, y) & T.FIELD) ? 1 : 0;
+    const score = open * 14 + flat * 4 + pelouse * 3
+                + civ * 0.05 + road * 3 - threat * 2 - dist(cmd.x, cmd.y, x, y) / 220;
     if (score > bestScore) { bestScore = score; best = { x, y }; }
   }
   return best;
@@ -299,6 +313,28 @@ export function executeOrder(sim, order) {
       if (!sim.callHeli(p.x, p.y)) return { ok: false, text: 'aucune zone de poser à cet endroit' };
       spend(C, 'heli');
       return { ok: true, text: `Évacuation héliportée sur ${fmt(p)}.` };
+
+    case 'napalm': {
+      if (C.assets.napalm.ready <= 0) return { ok: false, text: 'aucune frappe au napalm disponible' };
+      let ami = 0;
+      sim.hash.query(p.x, p.y, NAPALM.radius * 1.3, (e) => {
+        if (e.alive && e.kind !== KIND.ZOM) ami++;
+      });
+      let occ = 0;
+      sim.queryBuildings(p.x, p.y, NAPALM.radius, (b) => { occ += b.occupants.length; });
+      if (ami + occ > 0)
+        return { ok: false, text: `napalm refusé sur ${fmt(p)} : ${ami + occ} amis dans la nappe` };
+      sim.callNapalm(p.x, p.y);
+      spend(C, 'napalm');
+      return { ok: true, text: `Napalm sur ${fmt(p)} — zone interdite ${NAPALM.burnTime} s.` };
+    }
+
+    case 'mines': case 'minefield': {
+      if (C.assets.mines.ready <= 0) return { ok: false, text: 'aucun lot de mines disponible' };
+      if (!sim.layMinefield(p.x, p.y)) return { ok: false, text: 'terrain impropre au minage' };
+      spend(C, 'mines');
+      return { ok: true, text: `Champ de mines posé sur ${fmt(p)}.` };
+    }
 
     case 'frappe': case 'strike': {
       if (C.assets.strike.ready <= 0) return { ok: false, text: 'aucune frappe disponible' };

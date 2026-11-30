@@ -6,7 +6,7 @@
 
 import {
   CFG, T, KIND, UNIT, WEAPON, ST, BLOCK_MOVE,
-  SQUAD, ORDER, BASE, BLOCKADE, FORTIFY, THREAT, VEHICLE, STAMINA,
+  SQUAD, ORDER, BASE, BLOCKADE, FORTIFY, THREAT, VEHICLE, STAMINA, FORT, HORDE,
 } from './config.js';
 import { Grid } from './grid.js';
 import { PathFinder, FlowField } from './pathfinding.js';
@@ -19,6 +19,12 @@ import {
 } from './vehicles.js';
 import { formSquads, updateSquads, slotPosition, escortCentroid, orderBlockade } from './squads.js';
 import { initCommand, spawnCommander, updateCommand, commanderAlive, logCommand } from './commander.js';
+import { initLure, updateLure, lureAt, hordeHeading } from './horde.js';
+import {
+  updateFortifications, nearestFortification, clawFortification, wireBite,
+  updateGunPosts, layMinefield, updateMinefields, callNapalm, igniteNapalm,
+  updateFires, stampFiresOnThreat,
+} from './defenses.js';
 
 export class Sim {
   constructor() {
@@ -38,6 +44,8 @@ export class Sim {
     this.vehicles = [];
     this.squads = [];
     this.blockades = [];
+    this.minefields = [];
+    this.fires = [];
     this.base = null;
 
     this.pathQueue = [];
@@ -47,7 +55,7 @@ export class Sim {
     this.params = {
       density: 1, outdoorPct: 25, police: 12, military: 24, armedCivPct: 3,
       zCount: 60, zFastPct: 20, zSlow: 0.8, zFast: 4, turnDelay: 12,
-      zSight: 45, zHear: 90, azimuths: new Set(['N']),
+      zSight: 45, zHear: 90, zInstinct: 100, azimuths: new Set(['N']),
       infectChance: 70,
       heliCap: 12, heliBoard: 3, heliWait: 45, strikeRadius: 40,
       autoWave: false, wavePeriod: 120,
@@ -67,6 +75,7 @@ export class Sim {
     this.hash = new SpatialHash(frame.width, frame.height, 16);
     this.indexBuildings();
     this.initThreat();
+    initLure(this);
     this.reset();
     this.ready = true;
   }
@@ -124,6 +133,13 @@ export class Sim {
     /* Les barrages déjà posés sont retirés de la grille */
     for (const bl of this.blockades) if (bl.built) this.grid.removeBlockade(bl.x, bl.y, BLOCKADE.halfWidth);
     this.blockades.length = 0;
+    /* Les ouvrages, mines et incendies sont gravés dans la grille : il faut
+       les effacer avant de repartir, sinon la carte garde les cicatrices. */
+    this.grid.paintRing(this.frame.width / 2, this.frame.height / 2,
+      0, Math.hypot(this.frame.width, this.frame.height),
+      T.SANDBAG | T.WIRE | T.MINED | T.BLOCKADE, { clear: true });
+    this.minefields.length = 0;
+    this.fires.length = 0;
     this.base = null;
     if (this.threat) this.threat.fill(0);
     this._fields = new Map();
@@ -159,6 +175,36 @@ export class Sim {
         }
       }
     }
+    /* Le feu est une menace au même titre qu'une horde : civils et escouades
+       l'évitent par le même mécanisme. */
+    stampFiresOnThreat(this);
+  }
+
+  /** Ajoute une source de menace ponctuelle (incendie, épave en feu…). */
+  addThreat(x, y, v) {
+    if (!this.threat) return;
+    const cx = clamp((x / THREAT.cell) | 0, 0, this.tw - 1);
+    const cy = clamp((y / THREAT.cell) | 0, 0, this.th - 1);
+    this.threat[cy * this.tw + cx] += v;
+  }
+
+  /** Journalise un ordre si un commandement existe (sinon sans effet). */
+  logOrder(text, kind = 'order') {
+    if (this.command) logCommand(this, text, kind);
+  }
+
+  /** Explosion ponctuelle (mine) : plus resserrée qu'une frappe. */
+  detonate(x, y, r, dmg, kind = 'mine') {
+    this.effects.push({ type: 'boom', x, y, r, t: 0.7, total: 0.7 });
+    this.hash.query(x, y, r, (e, d2) => {
+      if (!e.alive && e.state !== ST.DOWNED) return;
+      const f = clamp(1 - Math.sqrt(d2) / r, 0, 1);
+      if (f <= 0) return;
+      if (e.state === ST.DOWNED) { e.state = ST.DEAD; this.stats.dead++; return; }
+      this.damage(e, dmg * f, null);
+    });
+    this.addBlood(x, y, 1.3, '#2a2320');
+    this.emitNoise(x, y, CFG.NOISE.explosion * 0.55, 1);
   }
 
   threatAt(x, y) {
@@ -465,6 +511,7 @@ export class Sim {
 
     /* 2 — situation générale */
     this.updateThreat(dt);
+    updateLure(this, dt);
     updateCommand(this, dt);
     this.updateSquadOrders(dt);
 
@@ -472,7 +519,10 @@ export class Sim {
     this.updateStrikes(dt);
     this.updateHelis(dt);
     this.updateCrates(dt);
-    this.updateBlockades(dt);
+    updateFortifications(this, dt);
+    updateGunPosts(this, dt);
+    updateMinefields(this, dt);
+    updateFires(this, dt);
     this.updateVehicles(dt);
     this.updateBase(dt);
 
@@ -656,6 +706,7 @@ export class Sim {
     }
 
     e.fireT -= dt; e.biteT -= dt; e.senseT -= dt; e.losT -= dt; e.pathT -= dt;
+    e.hordeT = (e.hordeT || 0) - dt;
     if (e.reloadT > 0) {
       e.reloadT -= dt;
       if (e.reloadT <= 0) this.finishReload(e);
@@ -681,8 +732,11 @@ export class Sim {
       e.zVehicle = e.target ? null : this.nearbyOccupiedVehicle(e);
     }
 
-    /* 2. Cible visible → poursuite */
-    if (e.target && isPrey(e.target)) {
+    /* 2. Cible visible → poursuite, sauf si un ouvrage s'interpose */
+    if (e.target && isPrey(e.target) &&
+        !(this.grid.sandbagNear(e.x, e.y, 3) &&
+          this.fortBetween(e.x, e.y, e.target.x, e.target.y))) {
+      e.hunger = Math.max(0, (e.hunger || 0) - dt * 0.25);
       const d = dist(e.x, e.y, e.target.x, e.target.y);
       if (d < UNIT[KIND.ZOM].bite.reach + e.radius + e.target.radius) {
         this.bite(e, e.target);
@@ -694,9 +748,35 @@ export class Sim {
       this.moveToward(e, e.target.x, e.target.y, dt, e.baseSpeed, 1);
       return;
     }
-    e.target = null;
+    /* On ne lâche la proie que si elle a disparu : si c'est un parapet qui
+       nous sépare d'elle, on la garde en tête pour reprendre la poursuite
+       dès qu'il aura cédé. */
+    const bloqueParOuvrage = e.target && isPrey(e.target);
+    if (!bloqueParOuvrage) e.target = null;
 
-    /* 3. Véhicule occupé à l'arrêt → on s'acharne sur la carrosserie */
+    /* Barbelés : ça déchire tant qu'on y patauge. */
+    wireBite(this, e, dt);
+
+    /* 3. Ouvrage militaire en travers du chemin → on s'acharne dessus.
+       Le parapet étant infranchissable, c'est la seule issue.
+
+       Le déclencheur est la présence d'un parapet AU CONTACT, dans n'importe
+       quelle direction : une sonde orientée sur `e.dir` ne voyait jamais un
+       zombie qui longe l'ouvrage, et un simple test de blocage lui faisait
+       griffer un barrage à vingt mètres depuis un mur de maison. */
+    if (e.fortT > 0 || this.grid.sandbagNear(e.x, e.y, 3)) {
+      const fort = nearestFortification(this, e.x, e.y, 18);
+      if (fort) {
+        e.fortT = 1.2;
+        clawFortification(this, e, fort, dt);
+        e.state = ST.ATTACK;
+        this.face(e, fort.x ?? e.x, fort.y ?? e.y);
+        return;
+      }
+    }
+    e.fortT = Math.max(0, (e.fortT || 0) - dt);
+
+    /* 4. Véhicule occupé à l'arrêt → on s'acharne sur la carrosserie */
     const veh = (e.zVehicle && e.zVehicle.alive && e.zVehicle.occupants.length)
       ? e.zVehicle : (e.zVehicle = null);
     if (veh) {
@@ -744,7 +824,34 @@ export class Sim {
       else { this.moveToward(e, e.heardX, e.heardY, dt, e.baseSpeed * 0.9, 0.4); return; }
     }
 
-    /* 5. Errance dans la direction d'arrivée */
+    /* 5. Instinct : rien en vue ni en ouïe, mais les vivants « se sentent ».
+       Le jeûne élargit cette perception — un zombie qui n'a rien trouvé
+       depuis longtemps finit par percevoir un rassemblement lointain. */
+    e.hunger = Math.min(1, (e.hunger || 0) + dt / HORDE.patience);
+
+    if (e.hordeT <= 0) {
+      e.hordeT = HORDE.recommit * rand(0.7, 1.3);
+      const cap = hordeHeading(this, e);
+      if (cap) { e.hx = cap.x; e.hy = cap.y; e.hGain = cap.gain; }
+      else { e.hx = 0; e.hy = 0; }
+    }
+
+    if (e.hx || e.hy) {
+      e.state = ST.SEEK;
+      /* On avance au flair : une direction, pas un itinéraire. Ce n'est que
+         bloqué contre un mur qu'on paie un vrai chemin vers un relais. */
+      if (e.stuckT > 0.8) {
+        const rx = e.x + e.hx * HORDE.relayStep, ry = e.y + e.hy * HORDE.relayStep;
+        this.moveToward(e, clamp(rx, 2, this.frame.width - 2),
+                           clamp(ry, 2, this.frame.height - 2), dt, e.baseSpeed * HORDE.speed, 0.2);
+      } else {
+        const f = this.freeDirection(e, e.hx, e.hy, 16);
+        this.steer(e, f.x, f.y, dt, e.baseSpeed * HORDE.speed);
+      }
+      return;
+    }
+
+    /* 6. Rien à flairer : errance dans la direction d'arrivée */
     e.state = ST.WANDER;
     this.wander(e, dt, e.baseSpeed * 0.55);
   }
@@ -832,6 +939,11 @@ export class Sim {
   }
 
   bite(z, victim) {
+    /* Se nourrir rompt le jeûne : la perception se resserre et le zombie
+       cesse de courir après les rassemblements lointains. */
+    z.hunger = 0;
+    z.hordeT = 0;
+
     if (z.biteT > 0) return;
     z.biteT = UNIT[KIND.ZOM].bite.cooldown;
     const dmg = UNIT[KIND.ZOM].bite.dps * UNIT[KIND.ZOM].bite.cooldown;
@@ -1228,6 +1340,8 @@ export class Sim {
 
   /* ═══ IA — gendarme / militaire ═══════════════════════ */
   aiFighter(e, dt) {
+    /* Affût : tant qu'on se tient dessus, c'est la pièce qui parle. Dès que
+       la dotation est vide, on reprend son arme personnelle. */
     const w = WEAPON[e.weapon];
 
     /* Acquisition */
@@ -1584,10 +1698,11 @@ export class Sim {
     const step = speed * mul * dt;
     let nx = e.x + dx * step, ny = e.y + dy * step;
 
-    /* Collision : glissement le long des murs */
-    if (!this.canStand(nx, ny, e.radius)) {
-      if (this.canStand(nx, e.y, e.radius)) ny = e.y;
-      else if (this.canStand(e.x, ny, e.radius)) nx = e.x;
+    /* Collision : glissement le long des murs. Un zombie se heurte en plus
+       aux sacs de sable, que les défenseurs enjambent. */
+    if (!this.canStand(nx, ny, e.radius, zombie)) {
+      if (this.canStand(nx, e.y, e.radius, zombie)) ny = e.y;
+      else if (this.canStand(e.x, ny, e.radius, zombie)) nx = e.x;
       else { nx = e.x; ny = e.y; e.stuckT += dt; }
     }
     if (nx !== e.x || ny !== e.y) {
@@ -1635,13 +1750,32 @@ export class Sim {
     return e.blown ? Math.min(speed, e.baseSpeed * STAMINA.blownSpeed) : speed;
   }
 
-  canStand(x, y, r) {
+  /**
+   * Un parapet se dresse-t-il entre ces deux points ?
+   * Les sacs de sable ne coupent pas la vue : un zombie voit donc sa proie
+   * au travers et pousserait indéfiniment contre l'ouvrage. C'est ce test qui
+   * lui fait comprendre qu'il doit d'abord abattre le parapet.
+   */
+  fortBetween(x0, y0, x1, y1, maxD = 40) {
+    const d = dist(x0, y0, x1, y1);
+    if (d < 0.5) return false;
+    const n = Math.min(Math.ceil(d / 1.5), Math.ceil(maxD / 1.5));
+    const ux = (x1 - x0) / d * 1.5, uy = (y1 - y0) / d * 1.5;
+    let x = x0, y = y0;
+    for (let i = 0; i <= n; i++) {
+      if (this.grid.sandbagAt(x, y)) return true;
+      x += ux; y += uy;
+    }
+    return false;
+  }
+
+  canStand(x, y, r, zombie = false) {
     const g = this.grid;
     if (x < 0 || y < 0 || x >= this.frame.width || y >= this.frame.height) return false;
-    if (!g.walkable(x, y)) return false;
+    const ok = zombie ? (a, b) => g.walkableZ(a, b) : (a, b) => g.walkable(a, b);
+    if (!ok(x, y)) return false;
     /* on teste 4 points du corps pour éviter de traverser les coins */
-    return g.walkable(x + r, y) && g.walkable(x - r, y) &&
-           g.walkable(x, y + r) && g.walkable(x, y - r);
+    return ok(x + r, y) && ok(x - r, y) && ok(x, y + r) && ok(x, y - r);
   }
 
   wander(e, dt, speed) {
@@ -1774,12 +1908,20 @@ export class Sim {
     return s;
   }
 
+  /** Frappe au napalm : nappe de feu persistante au lieu d'un cratère. */
+  callNapalm(x, y) { return callNapalm(this, x, y); }
+
+  /** Pose un champ de mines. @returns {object|null} null si terrain impropre */
+  layMinefield(x, y) { return layMinefield(this, x, y); }
+
   updateStrikes(dt) {
     for (let i = this.strikes.length - 1; i >= 0; i--) {
       const s = this.strikes[i];
       s.t -= dt;
       if (s.t > 0) continue;
-      this.explode(s.x, s.y, s.r);
+      /* Le napalm n'explose pas : il embrase et la nappe reste. */
+      if (s.napalm) igniteNapalm(this, s.x, s.y, s.r);
+      else this.explode(s.x, s.y, s.r);
       this.strikes.splice(i, 1);
     }
   }
@@ -1963,25 +2105,6 @@ export class Sim {
     const give = Math.min(amount, full - cur);
     e.reserve += give;
     return give;
-  }
-
-  updateBlockades(dt) {
-    for (const bl of this.blockades) {
-      if (bl.built) continue;
-      /* La construction n'avance que si des hommes sont sur place. */
-      let workers = 0;
-      this.hash.query(bl.x, bl.y, 15, (e) => {
-        if (e.alive && (e.kind === KIND.MIL || e.kind === KIND.POL) && !e.vehicle) workers++;
-      });
-      if (!workers) continue;
-      bl.progress += dt * Math.min(workers, 6);
-      if (bl.progress >= BLOCKADE.buildTime) {
-        bl.built = true;
-        this.grid.addBlockade(bl.x, bl.y, BLOCKADE.halfWidth);
-        this._fields.clear();
-        this.emitNoise(bl.x, bl.y, 80, 0.3);
-      }
-    }
   }
 
   updateBase(dt) {
