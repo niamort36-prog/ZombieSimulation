@@ -20,6 +20,7 @@ import {
 import { formSquads, updateSquads, slotPosition, escortCentroid, orderBlockade } from './squads.js';
 import { initCommand, spawnCommander, updateCommand, commanderAlive, logCommand } from './commander.js';
 import { initLure, updateLure, lureAt, hordeHeading } from './horde.js';
+import { initReinforcements, updateReinforcements, deployStatus } from './reinforcements.js';
 import {
   updateFortifications, nearestFortification, clawFortification, wireBite,
   updateGunPosts, layMinefield, updateMinefields, callNapalm, igniteNapalm,
@@ -61,13 +62,17 @@ export class Sim {
       autoWave: false, wavePeriod: 120,
       civCars: 40, milTrucks: 3, useVehicles: true, autoEscort: true,
       commander: true,
+      /* Montée en puissance : les forces n'arrivent pas au coup d'envoi mais
+         sur événement — les morts constatés. */
+      reinforce: true, policeTrigger: 5, armyTrigger: 45, armyAzimuth: 'auto',
     };
     this._waveT = 0;
   }
 
   /* ═══ Mise en place ═══════════════════════════════════ */
-  setup(frame, grid, buildings) {
+  setup(frame, grid, buildings, stations = []) {
     this.frame = frame;
+    this.stations = stations;
     this.grid = grid;
     this.buildings = buildings;
     this.pf = new PathFinder(grid, 'foot');
@@ -302,7 +307,17 @@ export class Sim {
       }
     }
 
-    /* — Forces de l'ordre : elles apparaissent sur la voirie — */
+    /* — Forces de l'ordre —
+       En montée en puissance, personne n'est là au coup d'envoi : les mêmes
+       effectifs sont mis en réserve et sortent des postes ou débarquent par
+       un bord quand la situation se dégrade. */
+    initReinforcements(this);
+    if (p.reinforce) {
+      this.spawnVehicles();
+      this.countStats();
+      return;
+    }
+
     for (let i = 0; i < p.police; i++) {
       const pos = this.randomFreePoint(true);
       if (!pos) break;
@@ -327,6 +342,19 @@ export class Sim {
 
   /** Parc automobile initial : voitures de particuliers garées le long des
       rues, transport de troupe et camion de ravitaillement pour l'armée. */
+  /** Pose un camion militaire sur un axe — une colonne arrive avec le sien. */
+  spawnTruckAt(x, y) {
+    const s = this.grid.nearestRoad(x, y, 40);
+    if (!s) return null;
+    const v = makeVehicle(Math.random() < 0.3 ? 'supply' : (Math.random() < 0.5 ? 'van' : 'truck'),
+                          s.x, s.y, rand(0, Math.PI * 2));
+    this.vehicles.push(v);
+    return v;
+  }
+
+  /** État de la montée en puissance, pour le panneau. */
+  deployStatus() { return deployStatus(this); }
+
   spawnVehicles() {
     const p = this.params, g = this.grid;
     g.ensureRoadComponents();
@@ -349,12 +377,15 @@ export class Sim {
       if (!s) break;
       this.vehicles.push(makeVehicle('car', s.x, s.y, rand(0, Math.PI * 2)));
     }
-    for (let i = 0; i < p.milTrucks; i++) {
+    /* Les camions militaires n'ont rien à faire garés en ville avant que
+       l'armée n'arrive : ils entrent avec les colonnes. */
+    const camions = p.reinforce ? 0 : p.milTrucks;
+    for (let i = 0; i < camions; i++) {
       const s = parkSpot();
       if (!s) break;
       this.vehicles.push(makeVehicle(i % 2 ? 'van' : 'truck', s.x, s.y, rand(0, Math.PI * 2)));
     }
-    if (p.milTrucks > 0) {
+    if (camions > 0) {
       const s = parkSpot();
       if (s) this.vehicles.push(makeVehicle('supply', s.x, s.y, rand(0, Math.PI * 2)));
     }
@@ -519,6 +550,7 @@ export class Sim {
     this.updateStrikes(dt);
     this.updateHelis(dt);
     this.updateCrates(dt);
+    updateReinforcements(this, dt);
     updateFortifications(this, dt);
     updateGunPosts(this, dt);
     updateMinefields(this, dt);

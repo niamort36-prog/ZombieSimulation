@@ -93,6 +93,28 @@
         <span>Civils armés au départ <b id="v-armedciv">3</b>%</span>
         <input type="range" id="s-armedciv" min="0" max="100" step="1" value="3">
       </label>
+
+      <label class="chk"><input type="checkbox" id="opt-reinforce" checked>
+        Montée en puissance (les forces arrivent sur événement)</label>
+      <p class="hint">Décoché, gendarmes et militaires sont dispersés sur la carte
+        au coup d'envoi. Coché, les mêmes effectifs restent en réserve : les
+        premiers morts font sortir les patrouilles des commissariats et des
+        gendarmeries repérés sur la carte, puis l'armée se déploie par colonnes
+        depuis un bord.</p>
+      <div class="grid2">
+        <label class="fld"><span>Police dès <b id="v-poltrig">5</b> morts</span>
+          <input type="range" id="s-poltrig" min="1" max="100" step="1" value="5"></label>
+        <label class="fld"><span>Armée dès <b id="v-armytrig">45</b> morts</span>
+          <input type="range" id="s-armytrig" min="5" max="600" step="5" value="45"></label>
+      </div>
+      <label class="fld"><span>Bord d'arrivée de l'armée</span>
+        <select id="s-armyaz">
+          <option value="auto" selected>Automatique (face aux zombies)</option>
+          <option value="N">Nord</option>
+          <option value="S">Sud</option>
+          <option value="E">Est</option>
+          <option value="O">Ouest</option>
+        </select></label>
     </div>
   </section>
 

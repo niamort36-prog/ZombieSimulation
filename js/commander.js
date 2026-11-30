@@ -27,8 +27,14 @@ export function initCommand(sim) {
 }
 
 /** Fait apparaître le commandant, rattaché à l'escouade la plus proche. */
-export function spawnCommander(sim) {
-  const pos = sim.randomFreePoint(true);
+/**
+ * @param {object} [at] point d'arrivée imposé — le commandant débarque avec
+ *   le premier échelon plutôt que d'être déjà sur place.
+ */
+export function spawnCommander(sim, at = null) {
+  const pos = at
+    ? (sim.grid.nearestFreeMain(at.x, at.y, 30) || sim.randomFreePoint(true))
+    : sim.randomFreePoint(true);
   if (!pos) return null;
   const e = makeEntity(KIND.MIL, pos.x, pos.y, { weapon: 'smg' });
   e.commander = true;

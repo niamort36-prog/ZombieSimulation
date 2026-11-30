@@ -119,6 +119,57 @@ en pratique.
 > Le relief est facultatif (case à cocher, section 1) : s'il ne se charge pas,
 > le terrain reste simplement plat et le reste fonctionne.
 
+### Montée en puissance des forces
+
+Les gendarmes et les militaires ne sont plus plantés sur la carte au coup
+d'envoi : les mêmes effectifs restent **en réserve** et arrivent quand la
+situation se dégrade. Le déclencheur est le **nombre de morts constatés**, pas
+le temps — une épidémie lente laisse donc la ville livrée à elle-même bien plus
+longtemps qu'une horde rapide.
+
+**Les gendarmes sortent des postes.** Au seuil réglé (5 morts par défaut), les
+patrouilles sortent des commissariats, gendarmeries et casernes relevés sur la
+carte, par équipes de 2 à 4 toutes les 11 s. La lecture OSM couvre les quatre
+façons dont ces sites sont cartographiés :
+
+| Cartographie | Classement |
+|---|---|
+| `building=*` + `amenity=police` | police |
+| emprise fermée sans bâti (`amenity=police`, `military=barracks`) | police / armée |
+| **nœud** `amenity=police` | police |
+| `military=barracks` nommé « …Gendarmerie… » | police |
+
+Ce dernier cas mérite un mot : en France une gendarmerie est un quartier
+militaire, et OSM la tague souvent `military=barracks`. Elle fournit pourtant
+des gendarmes, pas une colonne d'infanterie — le nom tranche là où le tag ne
+dit rien. Les `military=range` et `training_area` sont écartés : un champ de
+tir n'est pas un casernement.
+
+Sans aucun poste relevé, les renforts arrivent par la route depuis un bord :
+il faut bien qu'ils viennent de quelque part.
+
+**L'armée débarque par un bord.** Au second seuil (45 morts), le déploiement
+est décidé ; après une cinquantaine de secondes de mise en route, des colonnes
+de 7 à 12 hommes entrent toutes les 28 s, en débouchant par un axe routier.
+Chaque colonne amène son camion, et **le commandant arrive avec le premier
+échelon**. Le bord se choisit, ou se laisse en *automatique* : l'armée débarque
+alors à l'opposé de l'arrivée des zombies, pour avoir la ville entre elle et
+eux plutôt que de tomber dedans.
+
+Les renforts forment leurs propres escouades sans défaire celles déjà
+constituées : chaque colonne devient une unité.
+
+L'écart avec l'ancien mode est net. Même carte, 180 zombies, 240 s :
+
+| | Civils vivants | Morts | Zombies restants |
+|---|---|---|---|
+| Forces au départ | 1 128 | 883 | **44** |
+| Montée en puissance | 929 | 790 | **556** |
+
+Présentes d'entrée, les forces étouffent le foyer. Arrivant sur événement,
+elles trouvent une épidémie déjà installée — plus de morts comptés dans le
+premier cas (les soldats abattent les zombies), mais une ville sauvée.
+
 ### Population
 
 Le nombre de civils est déduit du bâti : `emprise au sol × étages ÷ 110 m²`,
@@ -411,6 +462,7 @@ Deux modules s'ajoutent au cœur :
 |---|---|
 | `js/defenses.js` | Ouvrages de campagne (sacs, barbelés, pièces automatiques), champs de mines, nappes de napalm. |
 | `js/horde.js` | Champ d'attirance des vivants et instinct des zombies. |
+| `js/reinforcements.js` | Réserves, sortie des postes et colonnes de l'armée. |
 
 ### Ordres de grandeur mesurés
 

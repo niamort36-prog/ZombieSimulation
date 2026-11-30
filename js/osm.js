@@ -17,6 +17,28 @@ const ENDPOINTS = [
 ];
 
 /* Bâtiments qui n'hébergent personne */
+/**
+ * À quelle force un bâtiment ou une emprise appartient-il ?
+ * Un commissariat porte le plus souvent `amenity=police` EN PLUS de
+ * `building=yes` ; mais il est tout aussi courant qu'il soit cartographié
+ * comme une emprise sans bâti, d'où la double lecture.
+ */
+function forceOf(tags) {
+  if (tags.amenity === 'police' || tags.building === 'police') return 'police';
+
+  const INSTALLATIONS = new Set(['barracks', 'naval_base', 'base', 'airfield', 'depot']);
+  const militaire = INSTALLATIONS.has(tags.military) ||
+                    tags.landuse === 'military' ||
+                    tags.building === 'barracks' || tags.building === 'military';
+  if (!militaire) return null;
+
+  /* En France, une gendarmerie est un quartier militaire : OSM la tague
+     souvent `military=barracks`. Elle fournit pourtant des gendarmes, pas
+     une colonne d'infanterie — le nom tranche là où le tag ne dit rien. */
+  if (/gendarmerie/i.test(tags.name || '')) return 'police';
+  return 'army';
+}
+
 const NON_RESIDENTIAL = new Set([
   'garage', 'garages', 'shed', 'roof', 'carport', 'greenhouse', 'hut',
   'bunker', 'ruins', 'silo', 'storage_tank', 'water_tower', 'transformer_tower',
@@ -79,7 +101,13 @@ function bboxQuery(b) {
   relation["landuse"~"^(forest|farmland|meadow|orchard|vineyard|grass)$"]["type"="multipolygon"](${bb});
   way["natural"~"^(wood|scrub|heath|grassland|sand|bare_rock|scree|shingle|wetland|fell)$"](${bb});
   relation["natural"~"^(wood|scrub|heath|grassland|wetland)$"]["type"="multipolygon"](${bb});
-  way["leisure"~"^(park|garden|golf_course|pitch)$"](${bb});
+  way["leisure"~"^(park|garden|golf_course|pitch|stadium|sports_centre)$"](${bb});
+  way["amenity"="police"](${bb});
+  node["amenity"="police"](${bb});
+  way["military"~"^(barracks|naval_base|airfield|base)$"](${bb});
+  way["landuse"="military"](${bb});
+  relation["amenity"="police"]["type"="multipolygon"](${bb});
+  relation["military"="barracks"]["type"="multipolygon"](${bb});
 );
 out geom;`;
 }
@@ -154,10 +182,12 @@ function isClosed(geom) {
  */
 export function buildTerrain(osm, frame, grid) {
   const buildings = [];
+  const stations = [];
   let nWater = 0, nRoad = 0, nBarrier = 0, nGround = 0;
 
   const doPolygon = (pts, tags) => {
     if (pts.length < 3) return;
+    const force = forceOf(tags);
     if (tags.building) {
       const area = polygonArea(pts);
       if (area < CFG.POP.MIN_FOOTPRINT) { grid.fillPolygon(pts, T.BUILDING); return; }
@@ -170,8 +200,17 @@ export function buildTerrain(osm, frame, grid) {
          vue) mais on ne les peuple pas — leurs habitants apparaîtraient hors
          du terrain de jeu. */
       const outside = !frame.contains(c.x, c.y);
-      const occ = (outside || NON_RESIDENTIAL.has(type)) ? 0 : (OCCUPANCY[type] ?? 0.7);
-      buildings.push({ area, levels, occ, type, c, pts, outside, capacity: 0, occupants: [] });
+      /* Un commissariat ou une caserne n'héberge pas de civils : c'est un
+         point de départ pour les forces, pas un logement. */
+      const occ = (outside || force || NON_RESIDENTIAL.has(type)) ? 0 : (OCCUPANCY[type] ?? 0.7);
+      buildings.push({ area, levels, occ, type, c, pts, outside, force,
+                       capacity: 0, occupants: [] });
+      if (force && !outside) stations.push({ x: c.x, y: c.y, force, area });
+    } else if (force) {
+      /* Emprise sans bâti (cour de gendarmerie, quartier militaire) : on ne
+         bloque rien, on note seulement le point de rassemblement. */
+      const c = polygonCentroid(pts);
+      if (frame.contains(c.x, c.y)) stations.push({ x: c.x, y: c.y, force, area: polygonArea(pts) });
     } else if (tags.natural === 'water' || tags.waterway === 'riverbank' ||
                tags.landuse === 'reservoir' || tags.landuse === 'basin') {
       grid.fillPolygon(pts, T.WATER); nWater++;
@@ -181,6 +220,17 @@ export function buildTerrain(osm, frame, grid) {
   for (const el of osm.elements) {
     const tags = el.tags || {};
     let geoms = [];
+
+    /* Un commissariat est très souvent un simple point, pas un contour :
+       sans ce cas, la moitié des postes passait inaperçue. */
+    if (el.type === 'node' && el.lat !== undefined) {
+      const force = forceOf(tags);
+      if (force) {
+        const [q] = toWorld(frame, [{ lat: el.lat, lon: el.lon }]);
+        if (q && frame.contains(q.x, q.y)) stations.push({ x: q.x, y: q.y, force, area: 1 });
+      }
+      continue;
+    }
 
     if (el.type === 'way' && el.geometry) geoms = [el.geometry];
     else if (el.type === 'relation' && el.members) {
@@ -193,7 +243,8 @@ export function buildTerrain(osm, frame, grid) {
       const pts = toWorld(frame, g);
 
       /* Surfaces */
-      if (tags.building || tags.natural === 'water' || tags.waterway === 'riverbank' ||
+      if (tags.building || forceOf(tags) || tags.natural === 'water' ||
+          tags.waterway === 'riverbank' ||
           tags.landuse === 'reservoir' || tags.landuse === 'basin') {
         if (isClosed(g) || el.type === 'relation') { doPolygon(pts, tags); continue; }
       }
@@ -238,10 +289,24 @@ export function buildTerrain(osm, frame, grid) {
   /* Les routes ne doivent jamais “percer” un bâtiment : le drapeau
      ROAD est cumulatif, BLOCK_MOVE gagne toujours — rien à faire. */
 
+  /* Plusieurs polygones décrivent souvent le même site (bâtiment + emprise) :
+     on fusionne ce qui se touche pour ne pas compter un commissariat trois
+     fois, en gardant le plus vaste de chaque groupe. */
+  stations.sort((a, b) => b.area - a.area);
+  const postes = [];
+  for (const st of stations) {
+    if (postes.some(o => o.force === st.force &&
+        (o.x - st.x) ** 2 + (o.y - st.y) ** 2 < 70 * 70)) continue;
+    postes.push(st);
+  }
+
   return {
     buildings,
+    stations: postes,
     stats: { buildings: buildings.length, water: nWater, roads: nRoad,
-             barriers: nBarrier, ground: nGround },
+             barriers: nBarrier, ground: nGround,
+             police: postes.filter(s => s.force === 'police').length,
+             barracks: postes.filter(s => s.force === 'army').length },
   };
 }
 

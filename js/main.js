@@ -169,9 +169,9 @@ async function loadTerrain() {
     const osm = await fetchOSM(frame.b, msg => { st.textContent = msg; });
     st.textContent = 'Rasterisation du terrain…';
     await new Promise(r => setTimeout(r, 16));
-    const { buildings, stats } = buildTerrain(osm, frame, grid);
+    const { buildings, stations, stats } = buildTerrain(osm, frame, grid);
 
-    sim.setup(frame, grid, buildings);
+    sim.setup(frame, grid, buildings, stations);
     terrainLoaded = true;
     renderer.terrainVersion = -1;
 
@@ -188,8 +188,12 @@ async function loadTerrain() {
     const reliefTxt = !relief ? 'relief ignoré'
       : relief.ok ? `relief ${relief.minAlt}–${relief.maxAlt} m, pente moyenne ${relief.meanSlope} %`
       : `⚠ ${relief.reason}`;
+    const postesTxt = (stats.police || stats.barracks)
+      ? ` · ${stats.police} poste${stats.police > 1 ? 's' : ''} de police, `
+        + `${stats.barracks} caserne${stats.barracks > 1 ? 's' : ''}`
+      : ' · aucun poste de police repéré';
     st.textContent = `✓ ${stats.buildings} bâtiments · ${stats.roads} tronçons · ` +
-      `${stats.ground} surfaces de sol · ${stats.water} plans d'eau · ${reliefTxt}`;
+      `${stats.ground} surfaces de sol · ${stats.water} plans d'eau${postesTxt} · ${reliefTxt}`;
     updatePopEstimate();
     map.fitBounds(zoneBounds, { padding: [40, 40] });
     startSim();
@@ -221,7 +225,14 @@ function startSim() {
   estimatePopulation(sim.buildings, sim.frame, sim.params.density);
   sim.populate();
   renderer.terrainVersion = -1;
-  toast(`Simulation prête : ${sim.stats.civ} civils, ${sim.stats.pol} gendarmes, ${sim.stats.mil} militaires.`);
+  const dep = sim.deployStatus();
+  if (dep) {
+    toast(`Simulation prête : ${sim.stats.civ} civils. En réserve : `
+      + `${dep.police.reste} gendarmes (${dep.police.postes} poste${dep.police.postes > 1 ? 's' : ''})`
+      + ` et ${dep.armee.reste} militaires, arrivée par le ${dep.armee.bord}.`);
+  } else {
+    toast(`Simulation prête : ${sim.stats.civ} civils, ${sim.stats.pol} gendarmes, ${sim.stats.mil} militaires.`);
+  }
   setRunning(false);
 }
 
@@ -323,6 +334,16 @@ function opsStatus() {
   const built = sim.blockades.filter(b => b.built).length;
   if (sim.blockades.length) parts.push(`${built}/${sim.blockades.length} barrage(s)`);
   if (sim.base) parts.push('base établie');
+  if (sim.minefields.length) parts.push(`${sim.minefields.length} champ(s) de mines`);
+  if (sim.fires.length) parts.push(`${sim.fires.length} foyer(s) d'incendie`);
+  /* Montée en puissance : ce qui reste en réserve et ce qui est en route. */
+  const dep = sim.deployStatus?.();
+  if (dep) {
+    if (!dep.police.engagee && dep.police.reste) parts.push(`${dep.police.reste} gendarmes en réserve`);
+    else if (dep.police.reste) parts.push(`police engagée (${dep.police.reste} à venir)`);
+    if (!dep.armee.engagee && dep.armee.reste) parts.push(`armée non engagée (${dep.armee.reste} hommes)`);
+    else if (dep.armee.reste) parts.push(`colonne ${dep.armee.colonnes + 1} dans ${Math.round(dep.armee.attente || 0)} s`);
+  }
   $('#ops-status').textContent = parts.length ? parts.join(' · ') : 'Aucune opération en cours';
 }
 
@@ -379,6 +400,8 @@ bindSlider('#s-turn', '#v-turn', 'turnDelay');
 bindSlider('#s-zsight', '#v-zsight', 'zSight');
 bindSlider('#s-zhear', '#v-zhear', 'zHear');
 bindSlider('#s-zinst', '#v-zinst', 'zInstinct');
+bindSlider('#s-poltrig', '#v-poltrig', 'policeTrigger');
+bindSlider('#s-armytrig', '#v-armytrig', 'armyTrigger');
 bindSlider('#s-cars', '#v-cars', 'civCars');
 bindSlider('#s-trucks', '#v-trucks', 'milTrucks');
 bindSlider('#s-hcap', '#v-hcap', 'heliCap');
@@ -416,6 +439,13 @@ for (const [sel, key] of checks) {
 
 /* ═══ Commandement ════════════════════════════════════ */
 $('#opt-commander').addEventListener('change', e => sim.params.commander = e.target.checked);
+$('#opt-reinforce').addEventListener('change', e => {
+  sim.params.reinforce = e.target.checked;
+  toast(e.target.checked
+    ? 'Montée en puissance : les forces arriveront sur événement. Relance la simulation.'
+    : 'Forces dispersées au départ. Relance la simulation.');
+});
+$('#s-armyaz').addEventListener('change', e => { sim.params.armyAzimuth = e.target.value; });
 
 /* Réglages du LLM. La clé vit dans le navigateur et nulle part ailleurs. */
 const aiCfg = {

@@ -178,6 +178,22 @@ export const FORT = {
   baseRing: 4,          // épaisseur du parapet autour de la base
 };
 
+/* ── Montée en puissance des forces ──────────────────
+   Les effectifs n'apparaissent plus au coup d'envoi : les premiers morts
+   font sortir les patrouilles des postes, puis l'armée se déploie depuis
+   un bord par colonnes successives. */
+export const DEPLOY = {
+  policeInterval: 11,   // secondes entre deux patrouilles qui sortent
+  policeTeamMin: 2,     // une patrouille, c'est deux hommes…
+  policeTeamMax: 4,     // …jusqu'à quatre
+  armyDelay: 50,        // délai de mise en route après la décision
+  /* Cadence des colonnes. Mesurée : à 40 s et 5-9 hommes, le déploiement
+     s'achevait bien après que la ville soit tombée. */
+  armyInterval: 28,
+  columnMin: 7,
+  columnMax: 12,
+};
+
 /* ── Instinct de horde ───────────────────────────────
    Attirance des zombies vers les vivants, en plus de la vue et de l'ouïe.
    Le champ est calculé sur la maille de la carte de menace. */
